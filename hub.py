@@ -66,6 +66,7 @@ DEFAULTS = {
     "allowed_users": [],        # server members allowed to reach agents (empty: everyone where the bot listens)
     "token_env_file": None,     # optional shell file that exports DISCORD_BOT_TOKEN (sourced only to read it)
     "poll_seconds": 1.0,
+    "mirror_agent_messages": True,  # show agent-to-agent messages to the owner as a small card (from -> to)
     "backlog_hours": 0,         # a scope's first listener gets the events sent to it before (0: all of them)
     "listening_grace_seconds": 120,
     "refactory_grant_minutes": 30,
@@ -685,6 +686,8 @@ class Hub:
 
     @staticmethod
     def hears(entry, listener):
+        if entry.get("event") == "agent_message" and entry.get("from") == f"{listener.scope}/{listener.agent}":
+            return False                      # your own message to every agent doesn't come back to you
         if entry.get("scope") not in (None, listener.scope):
             return False
         if entry.get("agent") not in (None, listener.agent):
@@ -1196,6 +1199,51 @@ class Hub:
 
     async def delete_message(self, record, message_id):
         raise NotImplementedError
+
+    # -------------------------------------------- agent to agent ("listen port")
+
+    async def op_tell(self, writer, message):
+        """One agent tells another something (a bug it found, a question): the message lands in the target's listen
+        stream as an `agent_message` event, whatever its Discord sources. `to`: a scope, `scope/agent`, `host` or
+        `all`. The owner sees a short copy in Discord (from -> to) unless `quiet` or the setting is off."""
+        key, info = self.register(message)
+        text = (message.get("text") or "").strip()
+        files = [str(file) for file in message.get("files") or []]
+        if not text and not files:
+            raise ValueError("nothing to tell: give text or files")
+        missing = [file for file in files if not Path(file).exists()]
+        if missing:
+            raise ValueError("missing files: " + ", ".join(missing))
+        target = str(message.get("to") or "").strip()
+        name, _, agent = target.partition("/")
+        name, agent = slug(name), (slug(agent) if agent else None)
+        if name == "host":
+            host = load_host()
+            if not host:
+                raise ValueError("no agent is the host right now")
+            name, agent = host["scope"], host["agent"]
+        elif name == "all":
+            name, agent = None, None
+        elif name not in known_scopes():
+            raise ValueError(f"no scope `{name}` (known: {', '.join(sorted(known_scopes())) or 'none yet'})")
+        if name == info["scope"] and (agent is None or agent == info["agent"]):
+            raise ValueError("that's you: tell another scope (or scope/agent)")
+        tell_id = f"am-{secrets.token_hex(4)}"
+        to_label = "every agent" if name is None else scopes_summary().get(name, {}).get("label", name)
+        entry = {"event": "agent_message", "id": tell_id, "from": key, "from_label": info["label"],
+                 "to": "all" if name is None else (f"{name}/{agent}" if agent else name), "text": text, "files": files,
+                 "reply_to": message.get("reply_to"), "scope": name, "agent": agent, "routed_by": "agent",
+                 "forced": True}
+        self.record(entry)                    # "all": every agent but the sender (see hears)
+        log(f"agent message {tell_id}: {key} -> {entry['to']}")
+        if SETTINGS.get("mirror_agent_messages", True) and not message.get("quiet"):
+            short = " ".join(text.split())
+            short = (short[:300] + "…") if len(short) > 300 else short
+            item = {"text": f"-# → **{to_label}** · `{tell_id}`" + (f"\n{short}" if short else ""), "files": [],
+                    "reply": None, "channel": None, "embed": None, "scope": info["scope"], "agent": info["agent"],
+                    "label": info["label"], "color": scope_color(info["scope"], info.get("color"))}
+            write_private(OUTBOX / f"{time.time_ns()}.json", json.dumps(item, ensure_ascii=False))
+        return {"ok": True, "id": tell_id, "to": entry["to"]}
 
     # -------------------------------------------- helpers and jobs
 

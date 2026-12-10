@@ -306,6 +306,15 @@ class Client:
 
     # -------------------------------------------- helpers and jobs
 
+    def tell(self, to, text="", files=(), reply_to=None, quiet=False):
+        """Tell another agent something (the "listen port"): `to` is a scope, "scope/agent", "host" or "all". It
+        arrives in that agent's listen stream as an `agent_message` event (with `from`, `id`, `text`, `files`,
+        `reply_to`); answer with tell(event["from"], ..., reply_to=event["id"]). The owner sees a short copy in
+        Discord unless `quiet`. Returns {"id", "to"}."""
+        result = self.request("tell", to=to, text=text, files=[str(Path(file).resolve()) for file in files],
+                              reply_to=reply_to, quiet=quiet)
+        return {"id": result["id"], "to": result["to"]}
+
     def delegate(self, brief, to=None, files=(), reason=None):
         """Hand work to a helper agent (`to`: a helper's scope, or the first idle one). Returns the job; its progress
         and result arrive as job_update and job_done events in this agent's listen stream."""

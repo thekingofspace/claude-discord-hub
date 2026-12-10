@@ -161,6 +161,39 @@ check("an unknown scope is answered with the known scopes", answer["entry"] is N
       and "scope=all" in answer["answer"], answer)
 check("...and reaches nobody", not heard(alpha, 0.8))
 
+# agent to agent (the "listen port")
+told = alpha.tell("beta", "found a bug in your parser")
+b, a = heard(beta), heard(alpha, 0.8)
+check("tell reaches the named scope as an agent_message (not the sender)", b and b[-1]["event"] == "agent_message"
+      and b[-1]["from"].startswith("alpha/") and b[-1]["text"] == "found a bug in your parser"
+      and not [e for e in a if e["event"] == "agent_message"], (b, a))
+beta.tell(b[-1]["from"], "thanks, fixed", reply_to=b[-1]["id"], quiet=True)
+a = heard(alpha)
+check("the answer comes back to the sender with reply_to", a and a[-1]["event"] == "agent_message"
+      and a[-1]["reply_to"] == told["id"] and a[-1]["text"] == "thanks, fixed", a)
+alpha.tell("srv", "you hear me even with DMs off", quiet=True)
+s = heard(srv)
+check("an agent with DMs off still hears agent messages", s and s[-1]["event"] == "agent_message", s)
+alpha.tell("all", "heads up, everyone", quiet=True)
+b, s, a = heard(beta), heard(srv), heard(alpha, 0.8)
+check("tell all reaches every other agent but not the sender", b and s and b[-1]["text"] == "heads up, everyone"
+      and not [e for e in a if e["event"] == "agent_message"], (b, s, a))
+alpha.tell("host", "a hub question", quiet=True)
+h = heard(host)
+check("tell host reaches the host agent", h and h[-1]["event"] == "agent_message" and h[-1]["text"] == "a hub question", h)
+try:
+    alpha.tell("nobody", "hello?")
+    check("tell to an unknown scope is refused", False)
+except Exception as problem:
+    check("tell to an unknown scope is refused", "no scope" in str(problem), problem)
+for _ in range(40):                     # let the copy go out before the card tests below look at sent cards
+    if not list((DATA / "outbox").glob("*.json")):
+        break
+    time.sleep(0.25)
+time.sleep(0.5)
+copies = [path.read_text() for folder in (DATA / "outbox", DATA / "sent") if folder.exists() for path in folder.glob("*.json")]
+check("the owner gets a short copy of an agent message", any(told["id"] in text for text in copies), len(copies))
+
 # sending: a Components V2 card in the scope's colour, saying who it answers
 asked = inject("dm", "beta, can you check the logs?\nscope=beta")
 heard(beta)

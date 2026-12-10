@@ -132,6 +132,10 @@ def cmd_poll(options):
                              channel=options.channel, wait=not options.no_wait))
 
 
+def cmd_tell(options):
+    out(client(options).tell(options.to, read_text(options.text), options.file, options.reply_to, options.quiet))
+
+
 def cmd_delegate(options):
     out(client(options).delegate(read_text(options.brief), options.to, options.file, options.reason))
 
@@ -181,7 +185,7 @@ def cmd_refactory(options):
 HANDLERS = {"up": cmd_up, "stop": cmd_stop, "status": cmd_status, "list": cmd_list, "host": cmd_host,
             "listen": cmd_listen, "send": cmd_send, "presence": cmd_presence, "handshake": cmd_handshake,
             "init": cmd_init, "inject": cmd_inject, "refactory": cmd_refactory, "poll": cmd_poll,
-            "delegate": cmd_delegate, "job-update": cmd_job, "job-done": cmd_job, "job-get": cmd_job, "job-list": cmd_job}
+            "tell": cmd_tell, "delegate": cmd_delegate, "job-update": cmd_job, "job-done": cmd_job, "job-get": cmd_job, "job-list": cmd_job}
 
 
 def parser():
@@ -219,6 +223,12 @@ def parser():
     poll.add_argument("--timeout", type=float, default=1800, help="seconds to wait for the vote (default 1800)")
     poll.add_argument("--channel", type=int, help="a channel id instead of the owner's DM")
     poll.add_argument("--no-wait", action="store_true", help="print the poll id and return")
+    tell = add("tell", "message another agent (it arrives in its listen stream as an agent_message)")
+    tell.add_argument("to", help="a scope, scope/agent, host or all")
+    tell.add_argument("text", help="the message; - reads stdin")
+    tell.add_argument("--file", action="append", default=[])
+    tell.add_argument("--reply-to", dest="reply_to", help="the id of the agent_message this answers")
+    tell.add_argument("--quiet", action="store_true", help="don't show the owner a copy in Discord")
     delegate = add("delegate", "hand a job to a helper agent (its updates and result come to your listen)")
     delegate.add_argument("brief", help="what to do; - reads stdin")
     delegate.add_argument("--to", help="a helper's scope (default: the first idle helper)")
