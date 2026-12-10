@@ -1,0 +1,19 @@
+# the hub's private state: token, config, inbox, refactory, logs, sockets
+data/
+*.log
+*.sock
+*.lock
+*.pid
+# the local Python environment
+venv
+venv/
+__pycache__/
+*.pyc
+# per-machine host plugins (examples live in examples/)
+plugins/*
+!plugins/README.md
+# secrets, just in case
+token
+*.token
+.env
+/config.json

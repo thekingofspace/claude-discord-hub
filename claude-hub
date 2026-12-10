@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# claude-hub: the shared Claude Code <-> Discord hub. Guide: docs/discord-hub.md next to this file.
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+python="$here/venv/bin/python"
+[ -x "$python" ] || python="$(command -v python3)"
+exec "$python" -I "$here/cli.py" "$@"

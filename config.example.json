@@ -1,0 +1,13 @@
+{
+  "owner_id": null,
+  "allowed_users": [],
+  "servers": [],
+  "trusted_channels": [],
+  "presence": "Claude agents: DM me (last line scope=<project> for one)",
+  "token_env_file": null,
+  "backlog_hours": 0,
+  "listening_grace_seconds": 120,
+  "helper_release_seconds": 120,
+  "refactory_grant_minutes": 30,
+  "refactory_review_minutes": 10
+}
