@@ -228,7 +228,9 @@ class Client:
                         if message is None or message.get("op") == "acked":
                             break
                 return events
-            except EOFError:
+            except (EOFError, OSError):
+                # the hub stopped or restarted mid-batch (EOF, broken pipe, reset): nothing was acknowledged, so the
+                # same events are delivered again once it is back
                 if not wait_for_hub:
                     raise HubNotRunning("the hub stopped")
                 time.sleep(1.0)
