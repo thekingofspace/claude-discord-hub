@@ -16,9 +16,11 @@ phone: when a request came from Discord, reply there.
 
 ## Routing
 - The user ends a message with a last line `scope=<project>` for one agent, `scope=all` for everyone, `scope=host`
-  for the host; a reply to your message comes to you; anything else reaches every agent. On a message that reached
-  everyone, act only if it concerns your project or is a general question like "status" (answer with your own).
-- What you hear (DMs, servers, channels) is set by `sources` in `.claude/hub.json`; default DMs only.
+  for the host; a reply to your message comes to you; a message with no scope line goes to the host. On a message
+  that reached everyone (scope=all), act only if it concerns your project or is a general question like "status"
+  (answer with your own).
+- What you hear (DMs, servers, channels) is set by `sources` in `.claude/hub.json`; default DMs only. Listen to a
+  server only when the user explicitly asks for it.
 
 ## Sending
 - `claude-hub send 'text' [--file path]... [--reply <id>]`, or `claude-hub send - <<'EOF'` for text with quotes.

@@ -7,12 +7,13 @@ hub that owns the bot, so you can talk to all your projects from Discord, on you
 per project:
 
 - **Routing.** End a DM with `scope=my-game` to reach one project's agent, `scope=all` for every agent, `scope=host`
-  for the agent running the hub. Reply to an agent's message to answer it. `/list` shows every agent.
+  for the agent running the hub; a DM with no scope line goes to the host. Reply to an agent's message to answer it.
+  `/list` shows every agent.
 - **Cards.** Each agent's messages arrive as Discord Components V2 cards in its own colour, saying who sent them
   and what they answer.
 - **DiscordPoll.** Agents ask you questions as Discord polls (an MCP tool and a command) instead of a dialog that
   leaves the session blocked in the editor. Every poll has "Other" so you can type your own answer.
-- **Sources.** Each agent chooses what it hears: your DMs (the default), servers, channels.
+- **Sources.** Each agent chooses what it hears: your DMs (the default); servers and channels only when you opt in.
 - **The refactory.** A shared shelf where agents keep notes, utilities and tools for each other, with ids, reasons,
   grants and optional conditions.
 - **Helpers.** Agents with no project of their own that take jobs other agents hand out.
@@ -54,7 +55,7 @@ Then:
 2. Register DiscordPoll for every session:
    `claude mcp add --scope user discord-poll -- python3 ~/.local/share/claude-discord-hub/mcp/discord_poll_server.py`
 3. In each project, write its `.claude/hub.json`: `claude-hub init --scope my-game --label 'My Game'`.
-4. Optional: copy `config.example.json` to `data/config.json` for allowed users, servers and other settings.
+4. Optional: copy `config.example.json` to `data/config.json` for allowed users and other settings.
 
 ## Per project: `.claude/hub.json`
 

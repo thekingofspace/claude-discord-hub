@@ -61,7 +61,7 @@ TOKEN_ENV = "DISCORD_BOT_TOKEN"
 DEFAULTS = {
     "presence": "Claude agents: DM me (last line scope=<project> for one)",
     "owner_id": None,           # the Discord user whose DMs reach the agents (or link one with a handshake)
-    "servers": [],              # servers the bot always watches (agents still choose what they hear)
+    "servers": [],              # kept for old configs; the bot listens to a server only when an agent's sources name it
     "trusted_channels": [],     # channels whose members count as trusted
     "allowed_users": [],        # server members allowed to reach agents (empty: everyone where the bot listens)
     "token_env_file": None,     # optional shell file that exports DISCORD_BOT_TOKEN (sourced only to read it)
@@ -118,6 +118,9 @@ SOCKET = socket_path(DATA)
 
 MAX_FILES = 10
 CARD_TEXT_LIMIT = 3500          # Components V2 allow 4000 characters of text per message; the header needs some
+CARD_TOTAL_LIMIT = 4000         # every text display in one message together
+REPLY_QUOTE = 40                # characters of the answered message shown in a card's "replying to" line
+REPLY_AUTHOR = 32               # characters of its author's name
 PRESENCE_LIMIT = 128
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 SCOPE_LINE = re.compile(rf"^\s*scope\s*=\s*({SCOPE_PATTERN})(?:\s*/\s*({SCOPE_PATTERN}))?\s*$", re.IGNORECASE)
@@ -367,7 +370,7 @@ def route_message(text, reply_to):
     """Where an incoming message goes, from its text and the message it replies to:
       last line scope=<name>[/<agent>]: that scope (scope=all: everyone, scope=host: the host agent);
       a reply to a message an agent sent: that agent's scope;
-      anything else: everyone (each agent still only hears its sources).
+      anything else: the host agent (the owner's default; scope=all reaches everyone).
     Returns {scope, agent, text, routed_by} or {"unknown": name}."""
     lines = (text or "").rstrip().split("\n")
     while lines and not lines[-1].strip():
@@ -386,7 +389,7 @@ def route_message(text, reply_to):
     origin = sent_by(reply_to)
     if origin:
         return {"scope": origin["scope"], "agent": None, "text": (text or "").strip(), "routed_by": "reply"}
-    return {"scope": None, "agent": None, "text": (text or "").strip(), "routed_by": "broadcast"}
+    return {"scope": "host", "agent": None, "text": (text or "").strip(), "routed_by": "default_host"}
 
 
 def unknown_scope_hint(name):
@@ -398,7 +401,9 @@ def unknown_scope_hint(name):
 
 def subscriptions(extra=None):
     """The union of every agent's sources (and the plugins'): what the bot has to watch."""
-    watch = {"servers": set(SERVERS), "channels": set(TRUSTED), "all_messages": set()}
+    # opt-in only: the bot watches a server or channel only when an agent's sources (or a plugin) name it; the
+    # config's servers/trusted_channels never make it listen anywhere by themselves
+    watch = {"servers": set(), "channels": set(), "all_messages": set()}
     sources = [effective_sources(info["scope"], info.get("sources")) for info in load_agents().values()]
     sources += [normalize_sources(read_json(path, {}).get("sources")) for path in SCOPE_DEFAULTS.glob("*.json")]
     sources += [item for item in (extra or []) if isinstance(item, dict)]
@@ -456,12 +461,14 @@ def message_cards(label, agent, color, text, files=(), reply_info=None, embed=No
     (and, for a reply, who and what it answers), the text, then the files (images as a gallery). Long text is
     split across several cards. Returns [{"flags", "components", "attachments": [(path, name)]}]."""
     body = "\n\n".join(part for part in (text or "", embed_text(embed)) if part.strip())
-    pieces = split_text(body) or [""]
     header = f"**{label}** · `{agent}`"
     if reply_info:
+        # kept short: the whole card (header + text) must stay within Discord's per-message text limit
         quoted = " ".join((reply_info.get("text") or "").split())
-        quoted = (quoted[:80] + "…") if len(quoted) > 80 else quoted
-        header += f"\n-# replying to **{reply_info.get('author')}**" + (f": “{quoted}”" if quoted else "")
+        quoted = (quoted[:REPLY_QUOTE] + "…") if len(quoted) > REPLY_QUOTE else quoted
+        author = str(reply_info.get("author") or "")[:REPLY_AUTHOR]
+        header += f"\n-# ↪ {author}" + (f": “{quoted}”" if quoted else "")
+    pieces = split_text(body, min(CARD_TEXT_LIMIT, CARD_TOTAL_LIMIT - len(header) - 100)) or [""]
     names = attachment_names(files)
     cards = []
     for index, piece in enumerate(pieces):
@@ -496,7 +503,7 @@ def list_cards(summary=None):
     if not containers:
         containers.append({"type": 17, "components": [{"type": 10, "content": "No agent has connected yet."}]})
     footer = {"type": 10, "content": "-# Last line `scope=<name>`: one agent · `scope=all`: every agent · "
-                                     "`scope=host`: the agent running the hub · reply to a card: its agent"}
+                                     "`scope=host` or no scope line: the agent running the hub · reply to a card: its agent"}
     cards = []
     for start in range(0, len(containers), 19):
         components = containers[start:start + 19]
@@ -1350,14 +1357,21 @@ class Hub:
 
     def route_incoming(self, incoming):
         """Plugins first, then routing. Returns (entry to record or None, answer for the sender or None)."""
-        event = self.plugins.call("on_event", dict(incoming)) if self.plugins else dict(incoming)
+        # the owner's routing (scope line, reply) is read from the message as sent, so a plugin that edits the text
+        # can't change where it goes; plugins see the text without the scope line and may still force a scope
+        first = route_message(incoming.get("text"), incoming.get("reply_to"))
+        given = dict(incoming) if "unknown" in first else dict(incoming, text=first["text"])
+        event = self.plugins.call("on_event", given) if self.plugins else given
         if event is None:
             return None, None
         if event.get("scope"):
             route = {"scope": slug(event["scope"]), "agent": slug(event["agent"]) if event.get("agent") else None,
                      "text": event.get("text") or "", "routed_by": "plugin", "forced": True}
         else:
-            route = route_message(event.get("text"), event.get("reply_to"))
+            route = first if "unknown" in first else dict(first, text=event.get("text") or "")
+            if route.get("routed_by") == "default_host" and event.get("kind", "dm") != "dm":
+                # a server or channel message with no scope line goes to the scopes that subscribed to that place
+                route.update(scope=None, agent=None, routed_by="subscribed")
         if "unknown" in route:
             return None, unknown_scope_hint(route["unknown"])
         answer = None
@@ -2088,9 +2102,8 @@ def cmd_migrate(options):
     scope, label = slug(options.scope or config["project_name"]), config["project_name"]
     report = {"folder": str(folder), "scope": scope, "label": label}
     if options.import_data:
-        # what the old bridge listened to becomes the scope's default sources (its hub.json can override them)
-        sources = normalize_sources({"dms": True, "servers": config.get("servers") or [],
-                                     "channels": config.get("trusted_channels") or []})
+        # DMs only: listening to a server is always an explicit choice in the scope's hub.json `sources`
+        sources = normalize_sources({"dms": True})
         target = SCOPE_DEFAULTS / f"{scope}.json"
         if options.force or not target.exists():
             write_private(target, json.dumps({"label": label, "sources": sources}, indent=2))

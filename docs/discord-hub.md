@@ -58,9 +58,9 @@ The owner chooses, per message:
 | last line `scope=all` | every agent |
 | last line `scope=host` | the host agent |
 | a Discord reply to an agent's message | that agent's scope |
-| anything else | every agent |
+| anything else (no scope line, not a reply) | the host agent |
 
-An unknown scope gets an answer listing the known ones; nobody receives it. On a message that reached everyone,
+An unknown scope gets an answer listing the known ones; nobody receives it. On a message that reached everyone (`scope=all`),
 act only if it concerns your project, or it is a general question such as "status" (then answer with your own
 status). `/list` shows every scope.
 
@@ -77,6 +77,7 @@ Each agent chooses in its `.claude/hub.json` (default: the owner's DMs only):
 }
 ```
 
+- The bot listens to a server or channel only when some agent's `sources` name it: nothing is watched by default (the config's `servers` no longer make it listen). A server or channel message with no `scope=` line goes to the scopes subscribed to that place.
 - `dms`: the owner's DMs. `servers`: @mentions of the bot anywhere in those servers. `channels`: @mentions in those
   channels (a thread counts as its parent). `all_messages`: every message in those channels.
 - Routing narrows further; it never adds a source an agent didn't choose (an agent with `"dms": false` gets no DMs,
@@ -177,12 +178,12 @@ comes from (`"token": "stored"`, or `"missing"`).
 - **The base** (`hub.py`, `refactory.py`, `lib/claude_hub`) is one shared copy, the same for everyone. Nobody edits
   it for one project; a bug in it is fixed there once (by the host), and the hub restarted.
 - **Host plugins** (`plugins/*.py`, `claude_hub.Plugin` subclasses) change what the hub does on this machine:
-  `on_event` (an incoming message before routing; set `event["scope"]` to route it), `on_send` (an outgoing
+  `on_event` (an incoming message before routing, its text without the scope line; set `event["scope"]` to route it), `on_send` (an outgoing
   message), `sources()` (extra servers or channels the bot watches), `commands()` (extra slash commands), `setup()`.
   Only the process running the hub loads them; a plugin that raises is logged and disabled, and the hub carries on.
   Plugins belong to the hub process, not to an agent: passing host on doesn't move or reload them.
 - **Per-agent settings** live in each project's `.claude/hub.json` (scope, label, colour, sources, role).
-- **Per-machine settings** live in the hub's `data/config.json` (owner, allowed users, servers; see
+- **Per-machine settings** live in the hub's `data/config.json` (owner, allowed users; see
   `config.example.json`). `data/` is never committed.
 
 ## The protocol

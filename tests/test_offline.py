@@ -151,9 +151,11 @@ a, b, s = heard(alpha), heard(beta), heard(srv, 0.8)
 check("scope=all reaches every agent that hears DMs", a and b and a[-1]["routed_by"] == "scope_all", (a, b))
 check("an agent with DMs off hears no DMs, even scope=all", not [e for e in s if e["event"] == "dm"], s)
 inject("dm", "status?")
-a, b, s = heard(alpha), heard(beta), heard(srv, 0.8)
-check("a plain message (no scope line, not a reply) also reaches everyone", a and b and a[-1]["routed_by"] == "broadcast")
-check("...but not an agent with DMs off", not [e for e in s if e["event"] == "dm"], s)
+h, a, b, s = heard(host), heard(alpha, 0.8), heard(beta, 0.8), heard(srv, 0.8)
+host_seen = list(h)       # host events taken here (a plugin failure may be among them) count for later checks
+check("a plain message (no scope line, not a reply) goes to the host only",
+      h and h[-1]["routed_by"] == "default_host" and not [e for e in a + b if e["event"] == "dm"], (h, a, b))
+check("...not to an agent with DMs off", not [e for e in s if e["event"] == "dm"], s)
 answer = inject("dm", "hello\nscope=nobody")
 check("an unknown scope is answered with the known scopes", answer["entry"] is None and "`alpha`" in answer["answer"]
       and "scope=all" in answer["answer"], answer)
@@ -171,7 +173,7 @@ check("the card is Components V2 (flag 1<<15), a container in beta's colour",
       card["payload"]["flags"] == 1 << 15 and container["type"] == 17
       and container["accent_color"] == int(colors["beta"].lstrip("#"), 16), card)
 check("its header names the sender and who it replies to", "Beta Project" in header and "`main`" in header
-      and "replying to **tester**" in header and "beta, can you check" in header, header)
+      and "↪ tester" in header and "beta, can you check" in header, header)
 check("its text follows the header", container["components"][1]["content"] == "Checked: all clean.")
 inject("dm", "thanks!", reply_to=card["id"])
 b, a = heard(beta), heard(alpha, 0.8)
@@ -223,7 +225,7 @@ st = host.status()
 check("a plugin hook runs (on_event changed the text)", a and a[-1]["text"].endswith("[seen by tagger]"), a)
 check("a failing plugin is disabled and the hub keeps running", "broken" not in st["plugins"] and "tagger" in st["plugins"]
       and any(item["plugin"] == "broken" for item in st["plugin_failures"]) and hub_running(), st["plugins"])
-h = heard(host)
+h = host_seen + heard(host)
 check("the host is told about the failed plugin", any(e["event"] == "plugin_failed" for e in h), h)
 
 # scope=host and host transfer
@@ -357,8 +359,9 @@ old.mkdir()
 for name in ("bridge.sh", "wait_dm.sh", "bridge.py"):
     (old / name).write_text("# the old bridge\n")
 migrated = json.loads(cli("migrate", str(old), "--import", "--install-shims").stdout)
-check("migrate carries the old servers into the scope's sources and installs shims", migrated["scope"] == "test-project"
-      and migrated["sources"]["servers"] == ["111"] and (old / "bridge.sh.pre-hub").exists(), migrated)
+check("migrate gives the scope DMs only (servers are opt-in) and installs shims", migrated["scope"] == "test-project"
+      and migrated["sources"]["servers"] == [] and migrated["sources"]["dms"] and (old / "bridge.sh.pre-hub").exists(),
+      migrated)
 shim = subprocess.run([str(old / "bridge.sh"), "send", "via the old bridge"], capture_output=True, text=True, cwd=HOME)
 check("the old bridge.sh send goes through the hub", shim.returncode == 0 and wait_for(
     lambda: sent()[-1].get("scope") == "test-project", 5), shim.stderr)
