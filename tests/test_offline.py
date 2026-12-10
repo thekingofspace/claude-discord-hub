@@ -365,6 +365,73 @@ check("/refactoryremove removes the item and updates the index", removed["delete
 pages = inject("slash", name="refactorylist")["cards"]
 check("/refactorylist lists id, title, kind, reason and condition", item in json.dumps(pages)
       and "only for room or level building" in json.dumps(pages), pages)
+# the refactory web: topics that point at items
+alpha.web_add("code", "Write code", "writing or changing code in any language", ["code", "script", "programming"])
+alpha.web_add("code/luau", "Luau", "writing Luau for a game", ["luau", "lua"])
+alpha.web_add("code/any", "Any language", "helpers that apply to every language", ["any", "universal"])
+alpha.web_add("make", "Make things", "building assets", ["make", "build"])
+alpha.web_add("make/model", "Make a 3D model", "making or changing any 3D model, prop, character or outfit",
+              ["model", "prop", "blender", "mesh"])
+beta.web_add("rooms", "Rooms and levels", "building rooms or levels", ["room", "level"], parents=["make"])
+modelling = beta.refactory_new("Model process", "the four approval phases", "note", web="make/model")
+check("new --web links the item at once", modelling["item"]["web"] == ["make/model"], modelling["item"])
+alpha.web_link("rooms", item)
+alpha.web_link("code/any", item)
+found = beta.web_find("I want to make a model")
+check("find returns the matching topic first, with its items (compact)", found["nodes"]
+      and found["nodes"][0]["path"] == "make/model" and found["nodes"][0]["items"][0]["id"] == modelling["item"]["id"]
+      and set(found["nodes"][0]["items"][0]) == {"id", "title", "kind", "reason"}, found)
+check("find matches luau", beta.web_find("write some luau")["nodes"][0]["path"] == "code/luau")
+top = beta.web_show()
+check("show with no path lists the top topics with their when-lines only", [node["path"] for node in top["top"]]
+      == ["code", "make"] and "children" not in top["top"][0] and top["top"][0]["when"], top)
+make = beta.web_show("make", depth=1)["node"]
+check("a topic shows its children (when-lines) and items; a node can sit under two parents",
+      [child["path"] for child in make["children"]] == ["make/model", "rooms"] and "children" not in make["children"][0], make)
+deep = beta.web_show("make", depth=2)["node"]
+check("depth 2 includes the children's items", deep["children"][1]["items"][0]["id"] == item, deep)
+text = cli("--scope", "beta", "refactory", "web", "find", "make", "a", "model").stdout
+check("the CLI prints the web as short text", "make/model: Make a 3D model -- when:" in text
+      and modelling["item"]["id"] in text and "{" not in text, text)
+try:
+    beta.web_unlink("code/any", item)
+    check("only the host, owner, node creator or linker can unlink", False)
+except HubError:
+    check("only the host, owner, node creator or linker can unlink", True)
+try:
+    beta.web_remove("code")
+    check("a non-creator can't remove a topic", False)
+except HubError:
+    check("a non-creator can't remove a topic", True)
+try:
+    alpha.web_remove("code")
+    check("a topic with children needs --recursive", False)
+except HubError as problem:
+    check("a topic with children needs --recursive", "recursive" in str(problem), problem)
+alpha.web_unlink("code/any", item)
+check("the linker can unlink; the item keeps its other links", alpha.web_show("code/any")["node"]["items"] == []
+      and beta.web_show("rooms")["node"]["items"][0]["id"] == item)
+inject("slash", name="refactoryunlink", path="rooms", item=item)
+check("the owner's /refactoryunlink makes an item unlisted", not alpha.web_show("rooms")["node"]["items"])
+listed = json.dumps(inject("slash", name="refactorylist")["cards"])
+check("/refactorylist shows web paths or unlisted", "web: `make/model`" in listed and "unlisted" in listed, listed)
+check("the host can remove a branch", host.web_remove("code", recursive=True) == ["code", "code/any", "code/luau"]
+      and [node["path"] for node in beta.web_show()["top"]] == ["make"])
+web_page = json.dumps(inject("slash", name="refactoryweb")["cards"])
+check("/refactoryweb shows the tree with when-lines and items", "Make a 3D model" in web_page
+      and modelling["item"]["id"] in web_page and "Rooms and levels" in web_page, web_page)
+beta.refactory_delete(modelling["item"]["id"])
+check("deleting an item removes its links", alpha.web_show("make/model")["node"]["items"] == [])
+inject("slash", name="refactoryweb", on=False)
+off = beta.web_find("make a model")
+check("with the web off, show and find say so", off["enabled"] is False and "search" in off["message"]
+      and beta.web_show()["enabled"] is False, off)
+try:
+    alpha.web_toggle(True)
+    check("only the host (or the owner) switches the web", False)
+except HubError:
+    check("only the host (or the owner) switches the web", True)
+check("the host switches it back on", host.web_toggle(True) is True and beta.web_show()["enabled"])
 try:
     alpha.refactory_clear(confirm=True)
     check("only the host clears the refactory", False)

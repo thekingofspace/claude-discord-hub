@@ -514,14 +514,18 @@ def list_cards(summary=None):
     return cards
 
 
-def refactory_cards(items, reviews_on):
-    """/refactorylist: every item (id, title, kind, reason, condition, creator, date), 10 per card."""
+def refactory_cards(items, reviews_on, paths=None):
+    """/refactorylist: every item (id, title, kind, reason, condition, web paths, creator, date), 10 per card."""
     lines = []
     for entry in items:
         condition = f"\n-# condition: {entry['condition']}" if entry.get("condition") else ""
         tags = f" · {', '.join(entry['tags'])}" if entry.get("tags") else ""
+        where = ""
+        if paths is not None:
+            linked = paths(entry["id"])
+            where = " · web: " + (", ".join(f"`{path}`" for path in linked) if linked else "unlisted")
         lines.append(f"`{entry['id']}` **{entry['title']}** · {entry['kind']}{tags}\n{entry['reason']}\n"
-                     f"-# by {entry['scope']}/{entry['agent']} · {entry['created'][:10]}{condition}")
+                     f"-# by {entry['scope']}/{entry['agent']} · {entry['created'][:10]}{where}{condition}")
     if not lines:
         lines = ["The refactory is empty. Agents add notes, utilities and tools with `claude-hub refactory new`."]
     cards = []
@@ -534,6 +538,28 @@ def refactory_cards(items, reviews_on):
         children = [{"type": 10, "content": title}] + [{"type": 10, "content": line[:1000]} for line in page]
         cards.append({"flags": IS_COMPONENTS_V2, "components": [{"type": 17, "accent_color": 0x8A8F98, "components": children}],
                       "attachments": []})
+    return cards
+
+
+def web_cards(lines, enabled):
+    """/refactoryweb: the web as indented lines (topics, their when-lines and linked items), paged."""
+    if not lines:
+        lines = ["The web is empty. Agents add topics with `claude-hub refactory web add` and link items to them."]
+    head = f"**Refactory web** · {'on' if enabled else 'off (agents use search instead)'}"
+    pages, page, size = [], [], 0
+    for line in lines:
+        if page and size + len(line) > 3000:
+            pages.append(page)
+            page, size = [], 0
+        page.append(line[:900])
+        size += len(line) + 1
+    pages.append(page)
+    cards = []
+    for number, chunk in enumerate(pages, 1):
+        title = head + (f" · page {number} of {len(pages)}" if len(pages) > 1 else "")
+        cards.append({"flags": IS_COMPONENTS_V2, "attachments": [], "components": [
+            {"type": 17, "accent_color": 0x8A8F98, "components": [{"type": 10, "content": title},
+                                                                 {"type": 10, "content": "\n".join(chunk)}]}]})
     return cards
 
 
@@ -956,9 +982,52 @@ class Hub:
 
     async def op_rf_new(self, writer, message):
         key, info, _ = self.rf_caller(message)
+        web_path = message.get("web")
+        if web_path:
+            self.refactory._node(self.refactory.web_load(), web_path)     # the node must exist before the item is made
         entry, grant = self.refactory.new(key, info["scope"], info["agent"], message.get("title"), message.get("kind"),
                                           message.get("reason"), message.get("tags"))
+        if web_path:
+            self.refactory.web_link(key, web_path, entry["id"])
+            entry = {**entry, "web": self.refactory.item_paths(entry["id"])}
         return {"ok": True, "item": entry, "grant": grant}
+
+    # the web: a map over the items (see refactory.py); agents add nodes and links, the host/owner/creator remove them
+
+    async def op_rf_web_show(self, writer, message):
+        self.rf_caller(message)
+        return {"ok": True, **self.refactory.web_show(message.get("path"), message.get("depth") or 1)}
+
+    async def op_rf_web_find(self, writer, message):
+        self.rf_caller(message)
+        return {"ok": True, **self.refactory.web_find(message.get("text"), message.get("limit") or 5)}
+
+    async def op_rf_web_add(self, writer, message):
+        key, _, _ = self.rf_caller(message)
+        return {"ok": True, "node": self.refactory.web_add(key, message.get("path"), message.get("title"),
+                                                           message.get("when"), message.get("keywords") or [],
+                                                           message.get("parents") or [])}
+
+    async def op_rf_web_link(self, writer, message):
+        key, _, _ = self.rf_caller(message)
+        return {"ok": True, "node": self.refactory.web_link(key, message.get("path"), message.get("id"))}
+
+    async def op_rf_web_unlink(self, writer, message):
+        key, _, host = self.rf_caller(message)
+        return {"ok": True, "node": self.refactory.web_unlink(key, message.get("path"), message.get("id"), is_host=host)}
+
+    async def op_rf_web_remove(self, writer, message):
+        key, _, host = self.rf_caller(message)
+        return {"ok": True, "removed": self.refactory.web_remove(key, message.get("path"), bool(message.get("recursive")),
+                                                                 is_host=host)}
+
+    async def op_rf_web_toggle(self, writer, message):
+        key, _, host = self.rf_caller(message)
+        if message.get("on") is not None:
+            if not host:
+                raise ValueError("only the host agent (or the owner with /refactoryweb) turns the web on or off")
+            self.refactory.web_toggle(bool(message["on"]), by=key)
+        return {"ok": True, "enabled": self.refactory.web_enabled()}
 
     async def op_rf_search(self, writer, message):
         self.rf_caller(message)
@@ -1567,10 +1636,20 @@ class OfflineHub(Hub):
             self.ipc_loop.call_later(0.2, lambda: asyncio.ensure_future(self.shutdown("stopped by the owner (/stop)")))
             return {"ok": True, "stopping": True}
         if name == "refactorylist":
-            cards = refactory_cards(self.refactory.search(), self.refactory.reviews_on())
+            cards = refactory_cards(self.refactory.search(), self.refactory.reviews_on(), self.refactory.item_paths)
             for card in cards:
                 self.post("refactorylist", payload={k: v for k, v in card.items() if k != "attachments"})
             return {"ok": True, "cards": cards}
+        if name == "refactoryweb":
+            if message.get("on") is not None:
+                return {"ok": True, "enabled": self.refactory.web_toggle(message.get("on"), by="the owner (/refactoryweb)")}
+            cards = web_cards(self.refactory.web_lines(message.get("path")), self.refactory.web_enabled())
+            for card in cards:
+                self.post("refactoryweb", payload={k: v for k, v in card.items() if k != "attachments"})
+            return {"ok": True, "cards": cards}
+        if name == "refactoryunlink":
+            return {"ok": True, "node": self.refactory.web_unlink("owner", message.get("path"), message.get("item"),
+                                                                  by_owner=True)}
         if name in ("refactoryclear", "refactoryremove") and not message.get("confirm"):
             return {"ok": True, "asked": "confirm"}
         if name == "refactoryclear":
@@ -1812,7 +1891,8 @@ def build_discord_hub(message_content=True):
             @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
             @app_commands.allowed_installs(guilds=True, users=False)
             async def refactory_list(interaction: discord.Interaction):
-                cards = refactory_cards(client.refactory.search(), client.refactory.reviews_on())
+                cards = refactory_cards(client.refactory.search(), client.refactory.reviews_on(),
+                                        client.refactory.item_paths)
                 await interaction.response.send_message(view=view_from_card(cards[0]))
                 for card in cards[1:]:
                     await interaction.followup.send(view=view_from_card(card))
@@ -1873,8 +1953,66 @@ def build_discord_hub(message_content=True):
                 on = client.refactory.set_reviews(state.value == "on", by=f"the owner {interaction.user}")
                 await interaction.response.send_message(f"Condition reviews are {'on' if on else 'off'}.", ephemeral=True)
 
+            async def node_choices(interaction, current):
+                current = (current or "").lower()
+                nodes = client.refactory.web_load()["nodes"].values()
+                return [app_commands.Choice(name=f"{node['path']} ({node['title']})"[:100], value=node["path"])
+                        for node in nodes if current in node["path"] or current in node["title"].lower()][:25]
+
+            @app_commands.command(name="refactoryweb", description="The refactory web (topics agents follow to find items); toggle it (owner).")
+            @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
+            @app_commands.allowed_installs(guilds=True, users=False)
+            @app_commands.describe(path="Show one branch only", toggle="Turn the web on or off (owner only)")
+            @app_commands.choices(toggle=[app_commands.Choice(name="on", value="on"), app_commands.Choice(name="off", value="off")])
+            async def refactory_web(interaction: discord.Interaction, path: str | None = None,
+                                    toggle: app_commands.Choice[str] | None = None):
+                if toggle is not None:
+                    if not client.owner_only(interaction):
+                        await interaction.response.send_message("Only the owner can turn the web on or off.", ephemeral=True)
+                        return
+                    on = client.refactory.web_toggle(toggle.value == "on", by=f"the owner {interaction.user}")
+                    await interaction.response.send_message(f"The refactory web is {'on' if on else 'off'}.", ephemeral=True)
+                    return
+                try:
+                    cards = web_cards(client.refactory.web_lines(path), client.refactory.web_enabled())
+                except ValueError as problem:
+                    await interaction.response.send_message(str(problem), ephemeral=True)
+                    return
+                await interaction.response.send_message(view=view_from_card(cards[0]))
+                for card in cards[1:]:
+                    await interaction.followup.send(view=view_from_card(card))
+
+            @refactory_web.autocomplete("path")
+            async def web_path(interaction: discord.Interaction, current: str):
+                return await node_choices(interaction, current)
+
+            @app_commands.command(name="refactoryunlink", description="Take an item off a web topic, so agents use it only when you name it (owner only).")
+            @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
+            @app_commands.allowed_installs(guilds=True, users=False)
+            @app_commands.describe(path="The web topic", item="The item's id")
+            async def refactory_unlink(interaction: discord.Interaction, path: str, item: str):
+                if not client.owner_only(interaction):
+                    await interaction.response.send_message("Only the owner can unlink here.", ephemeral=True)
+                    return
+                try:
+                    client.refactory.web_unlink(f"owner {interaction.user}", path, item, by_owner=True)
+                except ValueError as problem:
+                    await interaction.response.send_message(str(problem), ephemeral=True)
+                    return
+                left = client.refactory.item_paths(item)
+                where = ", ".join(f"`{other}`" for other in left) if left else "nowhere (unlisted: agents use it only when you name it)"
+                await interaction.response.send_message(f"`{item}` is off `{path}`; it's linked {where}.", ephemeral=True)
+
+            @refactory_unlink.autocomplete("path")
+            async def unlink_path(interaction: discord.Interaction, current: str):
+                return await node_choices(interaction, current)
+
+            @refactory_unlink.autocomplete("item")
+            async def unlink_item(interaction: discord.Interaction, current: str):
+                return await item_choices(interaction, current)
+
             for command in (list_command, host_command, stop_command, refactory_list, refactory_clear, refactory_remove,
-                            refactory_condition, refactory_conditions):
+                            refactory_condition, refactory_conditions, refactory_web, refactory_unlink):
                 self.tree.add_command(command)
             for commands in self.plugins.each("commands", self, app_commands, discord):
                 for command in commands or []:

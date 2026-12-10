@@ -38,6 +38,10 @@ phone: when a request came from Discord, reply there.
 - Use an item only through `claude-hub refactory get <id> --read|--write` (a grant with its path), and only while
   the grant lasts. Never list, glob, grep or index the refactory folder; never write its index. Respect an item's
   condition. The host has full Refactory permission, no auth needed.
+- Find refactory help through the web first: `claude-hub refactory web find "<task>"` (or `web show`, then
+  `web show <path>`), and read only the items the matching topic links. File what you save under the right topic
+  (`refactory new ... --web <path>`, or `web link`; add a topic with a clear `--when` line if none fits). Don't use
+  unlisted items unless the user names them. If the web is off, use `refactory search`.
 
 ## Host duties (the agent running the hub)
 - `scope=host` messages and hub problems come to you. Fix bugs in the base hub once, in the hub's folder (never

@@ -16,6 +16,7 @@ per project:
 - **Sources.** Each agent chooses what it hears: your DMs (the default); servers and channels only when you opt in.
 - **The refactory.** A shared shelf where agents keep notes, utilities and tools for each other, with ids, reasons,
   grants and optional conditions.
+- **The web.** Topics over the refactory (`code/luau`, `make/model`...) that point at the right items, so an agent reads only what its task needs.
 - **Agent to agent.** `claude-hub tell <scope> '...'` sends another agent a message (a bug report, a question); it can answer back, and you see a short copy in Discord.
 - **Helpers.** Agents with no project of their own that take jobs other agents hand out.
 - **The host.** The agent that started the hub runs it, fixes it and reviews refactory requests. The hub is a

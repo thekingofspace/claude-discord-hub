@@ -11,9 +11,17 @@ An item can carry a condition on its use. With condition reviews on (off by defa
 conditioned item needs the requester's reason and the host agent's approval: the hub sends the host a review
 request, the host allows or denies it with a why, and the requester gets the grant or the refusal. With reviews
 off, the grant comes at once and carries the condition as guidance.
+
+The web (web.json, written only by the hub) is a map over the items so agents find the right ones without reading
+everything: topic nodes keyed by a path (`code`, `code/luau`, `make/model`), each with a title, a one-line `when`
+(when to follow it), keywords, child nodes and linked item ids. An agent runs `web find "<task>"` or walks
+`web show` from the top and reads only what the matching node links. A node can sit under several parents (a web,
+not only a tree); paths stay unique. Items linked nowhere are "unlisted": agents use them only when the owner names
+them. The whole web can be switched off; agents then fall back to search.
 """
 import json
 import os
+import re
 import secrets
 import shutil
 import time
@@ -22,6 +30,10 @@ from datetime import datetime, timezone
 KINDS = ("note", "util", "tool", "other")
 REASON_LIMIT = 300
 TITLE_LIMIT = 120
+WHEN_LIMIT = 200
+WEB_PATH = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9-]{0,31}){0,5}$")
+FIND_SKIP = {"a", "an", "the", "to", "i", "im", "i'm", "want", "wanna", "need", "some", "for", "of", "and", "or",
+             "in", "on", "with", "my", "me", "please", "can", "you", "it", "is", "be", "do", "how", "new"}
 
 
 def _now():
@@ -32,6 +44,7 @@ class Refactory:
     def __init__(self, root, grant_minutes=30, review_minutes=10, log=None):
         self.root = root
         self.index_file = root / "index.json"
+        self.web_file = root / "web.json"
         self.settings_file = root / "settings.json"
         self.grant_log = root / "grants.log"
         self.review_log = root / "reviews.log"
@@ -281,6 +294,7 @@ class Refactory:
             raise ValueError(f"{entry['id']} is being written by {writers[0]['agent_key']}; try again later")
         del index["items"][entry["id"]]
         self.save(index)
+        self._web_forget(entry["id"])
         shutil.rmtree(self.root / entry["id"], ignore_errors=True)
         self.grants.pop(entry["id"], None)
         self.log(f"refactory deleted {entry['id']} by {key}")
@@ -292,6 +306,221 @@ class Refactory:
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
         self.save({"items": {}})
+        self._web_forget(None)
         self.grants.clear()
         self.log(f"refactory cleared by {by} ({count} items)")
         return count
+
+    # -------------------------------------------- the web (a map over the items; only the hub writes it)
+
+    def web_load(self):
+        try:
+            data = json.loads(self.web_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("nodes"), dict):
+                data.setdefault("enabled", True)
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {"enabled": True, "nodes": {}}
+
+    def web_save(self, web):
+        temp = self.web_file.with_name(f"web.json.{os.getpid()}.tmp")
+        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(web, indent=2, ensure_ascii=False))
+        os.replace(temp, self.web_file)
+
+    def web_enabled(self):
+        return bool(self.web_load().get("enabled", True))
+
+    def web_toggle(self, on, by):
+        web = self.web_load()
+        web["enabled"] = bool(on)
+        self.web_save(web)
+        self.log(f"refactory web {'on' if on else 'off'} (by {by})")
+        return web["enabled"]
+
+    @staticmethod
+    def web_path(path):
+        path = "/".join(part for part in str(path or "").strip().lower().split("/") if part)
+        if not WEB_PATH.match(path):
+            raise ValueError("a web path is up to 6 parts of a-z, 0-9 and -, joined by / (e.g. code/luau, make/model)")
+        return path
+
+    def _node(self, web, path):
+        node = web["nodes"].get(self.web_path(path))
+        if node is None:
+            raise ValueError(f"no web node {path} (see `claude-hub refactory web show`)")
+        return node
+
+    def _parents(self, web, path):
+        return sorted(other["path"] for other in web["nodes"].values() if path in other["children"])
+
+    def _may_edit(self, node, key, is_host, by_owner):
+        return by_owner or is_host or node.get("created_by") == key
+
+    def web_add(self, key, path, title, when, keywords=(), parents=()):
+        """A new node. Its natural parent (the path without its last part) must exist, unless it is top level;
+        `parents` adds it under more nodes."""
+        web = self.web_load()
+        path = self.web_path(path)
+        if path in web["nodes"]:
+            raise ValueError(f"web node {path} exists already (link items with `web link {path} <id>`)")
+        title, when = (title or "").strip()[:TITLE_LIMIT], " ".join((when or "").split())[:WHEN_LIMIT]
+        if not title or not when:
+            raise ValueError("a web node needs a title and a one-line `when` (when an agent should follow it)")
+        wanted = [path.rsplit("/", 1)[0]] if "/" in path else []
+        wanted += [self.web_path(parent) for parent in parents or []]
+        for parent in wanted:
+            if parent not in web["nodes"]:
+                raise ValueError(f"no web node {parent}: add it first")
+        web["nodes"][path] = {"path": path, "title": title, "when": when,
+                              "keywords": sorted({str(word).strip().lower() for word in keywords or [] if str(word).strip()}),
+                              "children": [], "items": [], "linked_by": {}, "created_by": key, "created": _now()}
+        for parent in dict.fromkeys(wanted):
+            web["nodes"][parent]["children"].append(path)
+        self.web_save(web)
+        self.log(f"refactory web node {path} added by {key}")
+        return web["nodes"][path]
+
+    def web_link(self, key, path, item_id):
+        self.item(item_id)                        # it must exist
+        web = self.web_load()
+        node = self._node(web, path)
+        if item_id not in node["items"]:
+            node["items"].append(item_id)
+            node["linked_by"][item_id] = key
+            self.web_save(web)
+            self.log(f"refactory web {node['path']} links {item_id} (by {key})")
+        return node
+
+    def web_unlink(self, key, path, item_id, is_host=False, by_owner=False):
+        web = self.web_load()
+        node = self._node(web, path)
+        if item_id not in node["items"]:
+            raise ValueError(f"{node['path']} doesn't link {item_id}")
+        if not (self._may_edit(node, key, is_host, by_owner) or node["linked_by"].get(item_id) == key):
+            raise ValueError(f"only the host, the owner, the node's creator or whoever linked it can unlink {item_id} "
+                             f"from {node['path']}")
+        node["items"].remove(item_id)
+        node["linked_by"].pop(item_id, None)
+        self.web_save(web)
+        self.log(f"refactory web {node['path']} unlinked {item_id} (by {key})")
+        return node
+
+    def web_remove(self, key, path, recursive=False, is_host=False, by_owner=False):
+        web = self.web_load()
+        node = self._node(web, path)
+        if not self._may_edit(node, key, is_host, by_owner):
+            raise ValueError(f"only the host, the owner or its creator ({node.get('created_by')}) can remove {node['path']}")
+        doomed = [node["path"]] + ([other for other in web["nodes"] if other.startswith(node["path"] + "/")]
+                                  if recursive else [])
+        if not recursive and (node["children"] or node["items"]):
+            raise ValueError(f"{node['path']} still has children or items: unlink them first, or use --recursive")
+        for gone in doomed:
+            web["nodes"].pop(gone, None)
+        for other in web["nodes"].values():
+            other["children"] = [child for child in other["children"] if child not in doomed]
+        self.web_save(web)
+        doomed.sort()
+        self.log(f"refactory web removed {', '.join(doomed)} (by {key})")
+        return doomed
+
+    def _web_forget(self, item_id):
+        """An item was deleted (or everything was cleared, item_id None): drop its links."""
+        web = self.web_load()
+        changed = False
+        for node in web["nodes"].values():
+            keep = [] if item_id is None else [other for other in node["items"] if other != item_id]
+            if keep != node["items"]:
+                node["items"] = keep
+                node["linked_by"] = {other: who for other, who in node["linked_by"].items() if other in keep}
+                changed = True
+        if changed:
+            self.web_save(web)
+
+    def item_paths(self, item_id):
+        """The web nodes linking an item ([] means unlisted)."""
+        return sorted(node["path"] for node in self.web_load()["nodes"].values() if item_id in node["items"])
+
+    def _brief_items(self, ids):
+        items = self.load()["items"]
+        return [{"id": item, "title": items[item]["title"], "kind": items[item]["kind"], "reason": items[item]["reason"]}
+                for item in ids if item in items]
+
+    def _brief(self, web, path, depth):
+        node = web["nodes"][path]
+        out = {"path": path, "title": node["title"], "when": node["when"], "items": self._brief_items(node["items"])}
+        if depth > 0:
+            out["children"] = [self._brief(web, child, depth - 1) if depth > 1 else
+                               {"path": child, "title": web["nodes"][child]["title"], "when": web["nodes"][child]["when"]}
+                               for child in node["children"] if child in web["nodes"]]
+        return out
+
+    def web_show(self, path=None, depth=1):
+        """A node (or the top of the web), its children with their `when` lines and its linked items, kept short.
+        depth: how many levels of children to include (1 = just the children's names and when-lines)."""
+        web = self.web_load()
+        if not web.get("enabled", True):
+            return {"enabled": False, "message": "the refactory web is off: use `claude-hub refactory search`"}
+        depth = max(0, min(int(depth or 1), 6))
+        if path:
+            return {"enabled": True, "node": self._brief(web, self._node(web, path)["path"], depth)}
+        children = {child for node in web["nodes"].values() for child in node["children"]}
+        top = sorted(path for path in web["nodes"] if path not in children)
+        return {"enabled": True, "top": [self._brief(web, path, depth - 1) if depth > 1 else
+                                         {"path": path, "title": web["nodes"][path]["title"],
+                                          "when": web["nodes"][path]["when"]} for path in top]}
+
+    def web_find(self, text, limit=5):
+        """The nodes that match a task description, best first, each with its linked items."""
+        web = self.web_load()
+        if not web.get("enabled", True):
+            return {"enabled": False, "message": "the refactory web is off: use `claude-hub refactory search`"}
+        words = [word for word in re.findall(r"[a-z0-9][a-z0-9-]*", (text or "").lower()) if word not in FIND_SKIP]
+        if not words:
+            raise ValueError("describe the task in a few words, e.g. `web find \"make a model\"`")
+        scored = []
+        for node in web["nodes"].values():
+            parts = set(node["path"].replace("-", "/").split("/"))
+            title = set(re.findall(r"[a-z0-9-]+", node["title"].lower()))
+            when = set(re.findall(r"[a-z0-9-]+", node["when"].lower()))
+            keywords = set(node["keywords"])
+
+            def hit(word, pool):
+                return any(word == other or (len(word) > 3 and (other.startswith(word) or word.startswith(other)))
+                           for other in pool)
+            score = sum(3 * hit(word, keywords) + 2 * hit(word, title) + 2 * hit(word, parts) + hit(word, when)
+                        for word in words)
+            if score:
+                scored.append((score, -node["path"].count("/"), node["path"]))
+        scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+        return {"enabled": True, "nodes": [{"path": path, "score": score, "title": web["nodes"][path]["title"],
+                                            "when": web["nodes"][path]["when"],
+                                            "items": self._brief_items(web["nodes"][path]["items"]),
+                                            "children": web["nodes"][path]["children"]}
+                                           for score, _, path in scored[:max(1, int(limit or 5))]]}
+
+    def web_lines(self, path=None):
+        """The whole web (or one branch) as indented lines, for /refactoryweb."""
+        web = self.web_load()
+        children = {child for node in web["nodes"].values() for child in node["children"]}
+        starts = [self._node(web, path)["path"]] if path else sorted(p for p in web["nodes"] if p not in children)
+        items = self.load()["items"]
+        lines = []
+
+        def walk(node_path, level, seen):
+            node = web["nodes"].get(node_path)
+            if node is None or node_path in seen:
+                return
+            seen = seen | {node_path}
+            pad = "\u2003" * level
+            lines.append(f"{pad}**{node['title']}** `{node_path}`\n{pad}-# {node['when']}")
+            for item in node["items"]:
+                if item in items:
+                    lines.append(f"{pad}\u2003• `{item}` {items[item]['title']}")
+            for child in node["children"]:
+                walk(child, level + 1, seen)
+        for start in starts:
+            walk(start, 0, frozenset())
+        return lines

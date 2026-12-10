@@ -111,7 +111,8 @@ def cmd_inject(options):
     extra = {key: value for key, value in (("guild", options.guild), ("channel", options.channel),
                                            ("parent", options.parent), ("name", options.name), ("to", options.to),
                                            ("item", options.item), ("message", options.message),
-                                           ("answer", options.answer), ("user", options.user)) if value is not None}
+                                           ("answer", options.answer), ("user", options.user),
+                                           ("path", options.path)) if value is not None}
     if options.remove:
         extra["remove"] = True
     if options.no_mention:
@@ -152,11 +153,60 @@ def cmd_job(options):
         out(hub.job_list(options.all))
 
 
+def web_text(result):
+    """The web as short text (it is read by agents: every line costs tokens)."""
+    if not result.get("enabled", True):
+        return result.get("message", "the refactory web is off")
+    lines = []
+
+    def item_lines(items, pad):
+        for item in items:
+            lines.append(f"{pad}  - {item['id']} [{item['kind']}] {item['title']}: {item['reason']}")
+
+    def node_lines(node, pad=""):
+        lines.append(f"{pad}{node['path']}: {node['title']} -- when: {node['when']}")
+        item_lines(node.get("items") or [], pad)
+        for child in node.get("children") or []:
+            if isinstance(child, dict):
+                node_lines(child, pad + "  ")
+            else:
+                lines.append(f"{pad}  > {child}")
+    if "node" in result:
+        node_lines(result["node"])
+    for node in result.get("top") or []:
+        node_lines(node)
+    for node in result.get("nodes") or []:
+        node_lines(node)
+    return "\n".join(lines) if lines else "(nothing in the web matches; try `claude-hub refactory web show`)"
+
+
+def cmd_web(hub, options):
+    step = options.web_action
+    if step == "show":
+        result = hub.web_show(options.path, options.depth)
+        print(json.dumps(result, indent=2, ensure_ascii=False) if options.json else web_text(result))
+    elif step == "find":
+        result = hub.web_find(" ".join(options.text), options.limit)
+        print(json.dumps(result, indent=2, ensure_ascii=False) if options.json else web_text(result))
+    elif step == "add":
+        out(hub.web_add(options.path, options.title, options.when, options.keyword, options.parent))
+    elif step == "link":
+        out(hub.web_link(options.path, options.item))
+    elif step == "unlink":
+        out(hub.web_unlink(options.path, options.item))
+    elif step == "remove":
+        out(hub.web_remove(options.path, options.recursive))
+    elif step == "toggle":
+        out({"enabled": hub.web_toggle(None if options.state is None else options.state == "on")})
+
+
 def cmd_refactory(options):
     hub = client(options)
     action = options.action
     if action == "new":
-        out(hub.refactory_new(options.title, options.reason, options.kind, options.tag))
+        out(hub.refactory_new(options.title, options.reason, options.kind, options.tag, options.web))
+    elif action == "web":
+        cmd_web(hub, options)
     elif action in ("list", "search"):
         out(hub.refactory_search(" ".join(options.text) or None, options.kind, options.tag_filter, options.creator))
     elif action == "get":
@@ -279,9 +329,10 @@ def parser():
     inject.add_argument("--no-mention", action="store_true")
     inject.add_argument("--name", help="slash command name (list, host, stop, refactorylist, ...)")
     inject.add_argument("--to", help="/host: the scope")
-    inject.add_argument("--item", help="/refactoryremove, /refactorycondition: the item")
+    inject.add_argument("--item", help="/refactoryremove, /refactorycondition, /refactoryunlink: the item")
+    inject.add_argument("--path", help="/refactoryweb, /refactoryunlink: the web path")
     inject.add_argument("--confirm", action="store_true", help="press the confirm button")
-    inject.add_argument("--on", choices=["on", "off"], help="/refactoryconditions")
+    inject.add_argument("--on", choices=["on", "off"], help="/refactoryconditions, /refactoryweb toggle")
 
     refactory = add("refactory", "the shared refactory: notes, utilities and tools (through the hub only)")
     actions = refactory.add_subparsers(dest="action", required=True)
@@ -294,6 +345,37 @@ def parser():
     new.add_argument("--reason", required=True, help="short: why it exists, who it helps")
     new.add_argument("--kind", default="note", choices=["note", "util", "tool", "other"])
     new.add_argument("--tag", action="append", default=[])
+    new.add_argument("--web", help="a web node path to link the new item under")
+    web = action("web", "the refactory web: topics that point at items (find, show, add, link, unlink, remove, toggle)")
+    steps = web.add_subparsers(dest="web_action", required=True)
+
+    def step(name, help_text):
+        return steps.add_parser(name, help=help_text, parents=[common])
+    show = step("show", "a node (or the top) with its children's when-lines and its items, as short text")
+    show.add_argument("path", nargs="?")
+    show.add_argument("--depth", type=int, default=1)
+    show.add_argument("--json", action="store_true")
+    find = step("find", "the topics matching a task, best first, with their items")
+    find.add_argument("text", nargs="+")
+    find.add_argument("--limit", type=int, default=5)
+    find.add_argument("--json", action="store_true")
+    add_node = step("add", "a new topic")
+    add_node.add_argument("path", help="e.g. code/luau (its parent must exist unless top level)")
+    add_node.add_argument("--title", required=True)
+    add_node.add_argument("--when", required=True, help="one line: when an agent should follow this topic")
+    add_node.add_argument("--keyword", action="append", default=[])
+    add_node.add_argument("--parent", action="append", default=[], help="also list it under this node")
+    link = step("link", "point a topic at an item")
+    link.add_argument("path")
+    link.add_argument("item")
+    unlink = step("unlink", "take an item off a topic")
+    unlink.add_argument("path")
+    unlink.add_argument("item")
+    remove = step("remove", "remove a topic (the host, the owner or its creator)")
+    remove.add_argument("path")
+    remove.add_argument("--recursive", action="store_true")
+    toggle = step("toggle", "show whether the web is on; the host may switch it")
+    toggle.add_argument("state", nargs="?", choices=["on", "off"])
     for name in ("list", "search"):
         finder = action(name, "index entries (never a folder listing)")
         finder.add_argument("text", nargs="*")

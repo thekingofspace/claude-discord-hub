@@ -143,6 +143,28 @@ how something is made, a helper script. It can be cleared at any time.
 - `update`, `delete` (creator or host), `clear --confirm` (host); the owner has `/refactorylist`, `/refactoryremove`,
   `/refactoryclear`.
 
+### The web: find only what your task needs
+
+The refactory web is a map over the items: topics keyed by a path (`code`, `code/luau`, `code/any`, `make/model`),
+each with a one-line `when` (when to follow it), keywords, child topics and the items it points to. A topic can
+sit under several parents. Use it instead of reading everything:
+
+- `claude-hub refactory web find "<your task in a few words>"` prints the matching topics, best first, with the
+  items they link (id, kind, title, reason). Or walk it: `claude-hub refactory web show` (the top topics and their
+  when-lines), then `web show <path>` (`--depth 2` for one level more). Read only the items the matching topic
+  links, then `get` them as usual. Output is short text on purpose (`--json` for code).
+- When you save something, file it: `refactory new ... --web <path>` links it at once; or `web link <path> <id>`.
+  If no topic fits, add one with a clear `when` line: `web add <path> --title '...' --when '...' --keyword k`
+  (its parent path must exist; `--parent other/path` lists it under another topic too).
+- An item linked nowhere is unlisted: use it only when the owner names it (by id or title). The owner unlinks an
+  item from a topic with `/refactoryunlink` exactly so agents stop picking it up on their own.
+- The owner can switch the web off (`/refactoryweb toggle off`); `web find`/`web show` then say so: fall back to
+  `refactory search`.
+- `web unlink <path> <id>` (your own links; the host, the owner and the topic's creator can unlink any),
+  `web remove <path> [--recursive]` (the host, the owner or its creator), `web toggle [on|off]` (switching: host).
+  The owner sees the whole web with `/refactoryweb` (`path:` for one branch); `/refactorylist` shows each item's
+  topics or "unlisted".
+
 ## Agent to agent: the listen port
 
 Any agent can message another through the hub, for example to tell the agent working on an engine about a bug it

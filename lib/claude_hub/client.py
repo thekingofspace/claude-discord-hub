@@ -347,10 +347,44 @@ class Client:
     # Find items through the hub, never by listing the refactory folder; touch an item's folder only while you
     # hold a grant (the host has full permission and gets the path directly).
 
-    def refactory_new(self, title, reason, kind="note", tags=()):
+    def refactory_new(self, title, reason, kind="note", tags=(), web=None):
         """Register a new item (kind: note, util, tool or other; reason: required, short). Returns {"item", "grant"}:
-        a write grant on the item's folder, where you put its files."""
-        return self.request("rf_new", title=title, reason=reason, kind=kind, tags=list(tags))
+        a write grant on the item's folder, where you put its files. `web`: a web node path to link it under at once
+        (it must exist; see web_add)."""
+        return self.request("rf_new", title=title, reason=reason, kind=kind, tags=list(tags), web=web)
+
+    # the refactory web: topics that point at the items, so you read only what your task needs
+
+    def web_show(self, path=None, depth=1):
+        """A node (or the top of the web) with its children's when-lines and its linked items, kept short.
+        {"enabled": False, ...} when the owner switched the web off (use refactory_search then)."""
+        return self.request("rf_web_show", path=path, depth=depth)
+
+    def web_find(self, text, limit=5):
+        """The topics matching a task ("make a model", "write luau"), best first, each with its linked items."""
+        return self.request("rf_web_find", text=text, limit=limit)
+
+    def web_add(self, path, title, when, keywords=(), parents=()):
+        """A new topic at `path` (its parent path must exist unless top level); `when`: one line saying when an agent
+        should follow it; `parents`: more nodes to list it under."""
+        return self.request("rf_web_add", path=path, title=title, when=when, keywords=list(keywords),
+                            parents=list(parents))["node"]
+
+    def web_link(self, path, item):
+        """Point a topic at a refactory item."""
+        return self.request("rf_web_link", path=path, id=item)["node"]
+
+    def web_unlink(self, path, item):
+        """Take an item off a topic (your own links; the host, the owner and the topic's creator can unlink any)."""
+        return self.request("rf_web_unlink", path=path, id=item)["node"]
+
+    def web_remove(self, path, recursive=False):
+        """Remove a topic (empty, or with recursive its whole branch): the host, the owner or its creator."""
+        return self.request("rf_web_remove", path=path, recursive=recursive)["removed"]
+
+    def web_toggle(self, on=None):
+        """Whether the web is on; the host may switch it (on=True/False)."""
+        return self.request("rf_web_toggle", on=on)["enabled"]
 
     def refactory_search(self, text=None, kind=None, tag=None, creator=None):
         """Index entries matching every given filter (text looks in id, title, reason and tags)."""
