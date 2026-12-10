@@ -6,6 +6,7 @@ JSON (listen prints one event per line). Exit codes: 1 refused, 2 hub not runnin
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,8 +43,11 @@ def cmd_stop(options):
 
 def cmd_status(options):
     if not hub_running():
-        out({"hub_running": False, "note": "start it with `claude-hub up`",
-             "you": vars(resolve_identity(options.scope, options.agent, required=False) or {}) or None})
+        identity = resolve_identity(options.scope, options.agent, required=False)
+        token = subprocess.run([sys.executable, "-I", str(HOME_DIR / "hub.py"), "token-status"], capture_output=True,
+                               text=True).stdout
+        out({"hub_running": False, "note": "start it with `claude-hub up`", "you": vars(identity) if identity else None,
+             "token": (json.loads(token) if token.strip() else {}).get("token", "unknown")})
         return
     status = client(options, required=False).status()
     status["hub_running"] = True
