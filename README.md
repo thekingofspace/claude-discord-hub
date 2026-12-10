@@ -1,3 +1,6 @@
+# WHY I MADE THIS
+I as a programmer do not hate AI, I do not use it to vibecode but more as a helper. I do not support vibe coders. I made this for two reasons one, because it was a fun expirment and two is nice to run headless tests anywhere I go. This was made entirely with AI with heavy guidance from me.
+
 # Claude Discord hub
 
 **Designed for Claude Code in VS Code (the Claude Code extension).** It works the same with the Claude Code CLI.
