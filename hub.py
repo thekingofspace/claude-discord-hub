@@ -799,7 +799,7 @@ class Hub:
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
                 try:
-                    reply = await self.dispatch(writer, message)
+                    reply = await self.ipc_dispatch(writer, message)
                 except Exception as problem:
                     log(f"request {message.get('op')!r} failed:\n{traceback.format_exc()}")
                     reply = {"ok": False, "error": f"{type(problem).__name__}: {problem}"}
@@ -815,7 +815,7 @@ class Hub:
             except Exception:
                 pass
 
-    async def dispatch(self, writer, message):
+    async def ipc_dispatch(self, writer, message):   # not `dispatch`: discord.Client uses that name for its events
         if message.get("protocol") != PROTOCOL:
             return {"ok": False, "error": "protocol_mismatch", "hub_protocol": PROTOCOL,
                     "client_protocol": message.get("protocol"), "message": mismatch_message(PROTOCOL, message.get("protocol"))}
@@ -1332,9 +1332,13 @@ class Hub:
 
     async def shutdown(self, reason):
         log(f"hub stopping: {reason}")
-        self.record({"event": "hub_stopping", "reason": reason})
-        await asyncio.sleep(0.2)
-        await self.close_hub()
+        try:
+            self.record({"event": "hub_stopping", "reason": reason})
+            await asyncio.sleep(0.2)
+        except Exception:
+            log(f"couldn't tell the agents the hub is stopping:\n{traceback.format_exc()}")
+        finally:
+            await self.close_hub()
 
     async def close_hub(self):
         raise NotImplementedError
